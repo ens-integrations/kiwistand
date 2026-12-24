@@ -4,7 +4,7 @@ import path from "path";
 import DOMPurify from "isomorphic-dompurify";
 import { fetchBuilder, FileSystemCache } from "node-fetch-cache";
 import { utils } from "ethers";
-import { createPublicClient, http } from "viem";
+import { createPublicClient, http, ContractFunctionRevertedError } from "viem";
 import { mainnet } from "viem/chains";
 import { normalize } from "viem/ens";
 
@@ -42,7 +42,21 @@ export async function toAddress(name) {
 // NOTE: Asks the chain directly (no cache, no third-party API). Returns null
 // when the address has no primary name and throws when the lookup fails.
 export async function primaryName(address) {
-  return await client.getEnsName({ address });
+  try {
+    return await client.getEnsName({ address, strict: true });
+  } catch (err) {
+    // NOTE: Without strict, viem also returns null when an offchain name's
+    // gateway fails (ResolverError), which would look like "no name".
+    const revert = err.walk((e) => e instanceof ContractFunctionRevertedError);
+    const missing = [
+      "ReverseAddressMismatch",
+      "ResolverNotFound",
+      "ResolverNotContract",
+      "UnsupportedResolverProfile",
+    ];
+    if (missing.includes(revert?.data?.errorName)) return null;
+    throw err;
+  }
 }
 
 async function fetchEnstateData(address, forceFetch) {
