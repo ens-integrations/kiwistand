@@ -3,14 +3,20 @@ import path from "path";
 
 import DOMPurify from "isomorphic-dompurify";
 import { fetchBuilder, FileSystemCache } from "node-fetch-cache";
-import { providers, utils } from "ethers";
+import { utils } from "ethers";
+import { createPublicClient, http, ContractFunctionRevertedError } from "viem";
+import { mainnet } from "viem/chains";
+import { normalize } from "viem/ens";
 
 import { fetchCache } from "./utils.mjs";
 import cache from "./cache.mjs";
 import log from "./logger.mjs";
 import * as profiles from "./profiles.mjs";
 
-const provider = new providers.JsonRpcProvider(env.RPC_HTTP_HOST);
+const client = createPublicClient({
+  chain: mainnet,
+  transport: http(env.RPC_HTTP_HOST),
+});
 
 const fsCacheDirectory = path.resolve(env.CACHE_DIR);
 const fsCache = new FileSystemCache({
@@ -20,8 +26,38 @@ const fsCache = new FileSystemCache({
 const cachedFetch = fetchBuilder.withCache(fsCache);
 const fetchStaleWhileRevalidate = fetchCache(cachedFetch, fsCache, fsCacheDirectory);
 
+// NOTE: Without strict, viem returns null both when there's no such name and
+// when an offchain name's gateway fails. The Universal Resolver reports the
+// latter as a ResolverError around viem's HttpError(uint16,string) or
+// Error(string). Around anything else, it's the resolver saying "no such name".
+function missing(err) {
+  const revert = err.walk((e) => e instanceof ContractFunctionRevertedError);
+  const { errorName, args } = revert?.data ?? {};
+  if (errorName === "ResolverError") {
+    return !["0x01800152", "0x08c379a0"].includes(args[0].slice(0, 10));
+  }
+  return [
+    "ReverseAddressMismatch",
+    "ResolverNotFound",
+    "ResolverNotContract",
+    "UnsupportedResolverProfile",
+  ].includes(errorName);
+}
+
 export async function toAddress(name) {
-  const address = await provider.resolveName(name);
+  let normalized;
+  try {
+    normalized = normalize(name);
+  } catch (err) {
+    throw new Error("Couldn't convert to address");
+  }
+
+  let address;
+  try {
+    address = await client.getEnsAddress({ name: normalized, strict: true });
+  } catch (err) {
+    if (!missing(err)) throw err;
+  }
   if (address) return address;
   throw new Error("Couldn't convert to address");
 }
@@ -29,7 +65,12 @@ export async function toAddress(name) {
 // NOTE: Asks the chain directly (no cache, no third-party API). Returns null
 // when the address has no primary name and throws when the lookup fails.
 export async function primaryName(address) {
-  return await provider.lookupAddress(address);
+  try {
+    return await client.getEnsName({ address, strict: true });
+  } catch (err) {
+    if (missing(err)) return null;
+    throw err;
+  }
 }
 
 async function fetchEnstateData(address, forceFetch) {

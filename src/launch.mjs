@@ -47,6 +47,9 @@ if (env.BLOCKED_AT === "true") {
 const reconcileMode = env.NODE_ENV === "reconcile";
 const productionMode = env.NODE_ENV === "production";
 const numWorkers = Number(env.WORKER_COUNT) || os.cpus().length;
+// NOTE: The crawler overwrites env.RPC_HTTP_HOST with its Optimism RPC. The
+// workers need the mainnet one for ENS.
+const { RPC_HTTP_HOST } = env;
 
 const trie = await store.create();
 
@@ -220,7 +223,7 @@ if (cluster.isPrimary) {
     // it would listen on a new port that never gets traffic.
     const indexes = new Map();
     const fork = (index) => {
-      const worker = cluster.fork({ WORKER_INDEX: index });
+      const worker = cluster.fork({ WORKER_INDEX: index, RPC_HTTP_HOST });
       indexes.set(worker.id, index);
     };
     for (let i = 0; i < numWorkers; i++) {
