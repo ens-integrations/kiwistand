@@ -26,6 +26,24 @@ const fsCache = new FileSystemCache({
 const cachedFetch = fetchBuilder.withCache(fsCache);
 const fetchStaleWhileRevalidate = fetchCache(cachedFetch, fsCache, fsCacheDirectory);
 
+// NOTE: Without strict, viem returns null both when there's no such name and
+// when an offchain name's gateway fails. The Universal Resolver reports the
+// latter as a ResolverError around viem's HttpError(uint16,string) or
+// Error(string). Around anything else, it's the resolver saying "no such name".
+function missing(err) {
+  const revert = err.walk((e) => e instanceof ContractFunctionRevertedError);
+  const { errorName, args } = revert?.data ?? {};
+  if (errorName === "ResolverError") {
+    return !["0x01800152", "0x08c379a0"].includes(args[0].slice(0, 10));
+  }
+  return [
+    "ReverseAddressMismatch",
+    "ResolverNotFound",
+    "ResolverNotContract",
+    "UnsupportedResolverProfile",
+  ].includes(errorName);
+}
+
 export async function toAddress(name) {
   let normalized;
   try {
@@ -34,7 +52,12 @@ export async function toAddress(name) {
     throw new Error("Couldn't convert to address");
   }
 
-  const address = await client.getEnsAddress({ name: normalized });
+  let address;
+  try {
+    address = await client.getEnsAddress({ name: normalized, strict: true });
+  } catch (err) {
+    if (!missing(err)) throw err;
+  }
   if (address) return address;
   throw new Error("Couldn't convert to address");
 }
@@ -45,16 +68,7 @@ export async function primaryName(address) {
   try {
     return await client.getEnsName({ address, strict: true });
   } catch (err) {
-    // NOTE: Without strict, viem also returns null when an offchain name's
-    // gateway fails (ResolverError), which would look like "no name".
-    const revert = err.walk((e) => e instanceof ContractFunctionRevertedError);
-    const missing = [
-      "ReverseAddressMismatch",
-      "ResolverNotFound",
-      "ResolverNotContract",
-      "UnsupportedResolverProfile",
-    ];
-    if (missing.includes(revert?.data?.errorName)) return null;
+    if (missing(err)) return null;
     throw err;
   }
 }
